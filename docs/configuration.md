@@ -21,6 +21,11 @@ The zero-configuration path is the `default` profile. On first use, `~/.pi-knowl
 
 Each profile has one long-lived daemon that owns its SQLite handle, vectors, model worker, mutations, watchers, and `coverage.json`. Pi/OMP sessions connect to that daemon and do not stop it on session shutdown. Use `pi-knowledge-daemon start|status|stop [--profile <name>]` for explicit lifecycle control.
 
+### OMP host compatibility
+
+The maintained OMP range is `16.1.16` through `19.7.1`. Both endpoints pass the packaged extension load contract; current releases also validate tool registration and session hooks. OMP supplies system prompts as ordered `string[]` sections, while compatible Pi hosts may supply one string, so the extension preserves the incoming shape instead of flattening sections. Client startup/cache state belongs to one extension factory: a session or subagent shutdown invalidates it synchronously and does not wait for, close, or stop the shared profile daemon.
+
+
 ## Embeddings
 
 | Variable | Default | Purpose |

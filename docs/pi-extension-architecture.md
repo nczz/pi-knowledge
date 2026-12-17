@@ -158,9 +158,9 @@ interface ToolDefinition<TParams extends TSchema> {
 
 | Event | 用途 | pi-knowledge 使用 |
 |-------|------|------------------|
-| `session_start` | 初始化 | ✅ 預設 no-op；只有 `PI_KNOWLEDGE_WATCH=true` 才 eager ensure daemon並 monotonic enable watcher |
-| `session_shutdown` | Cleanup | ✅ 等待可能的 in-flight ensure並釋放 extension client/session state；不停止 daemon、不關 DB/watcher/model worker |
-| `before_agent_start` | 修改 system prompt | ✅ 只注入靜態工具指引，不讀 profile或啟動 daemon |
+| `session_start` | 初始化 | ✅ 預設只啟用factory-local session guard；只有 `PI_KNOWLEDGE_WATCH=true` 才 eager ensure daemon並 monotonic enable watcher |
+| `session_shutdown` | Cleanup | ✅ 同步失效factory-local client/in-flight ensure state；不等待或停止 daemon、不關 DB/watcher/model worker |
+| `before_agent_start` | 修改 system prompt | ✅ 保留OMP `string[]` sections與Pi-compatible單一字串shape，只注入靜態工具指引，不讀 profile或啟動 daemon |
 | `context` | 修改 messages | ✅ opt-in auto-inject第一次需要檢索時 lazy ensure daemon |
 | `tool_call` | 攔截 | ❌ 不需要 |
 | `input` | 攔截輸入 | ❌ 不需要 |

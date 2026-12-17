@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.16.5] - 2026-12-18
+
+### Fixed
+- Preserved ordered OMP system-prompt sections while retaining compatible single-string Pi hosts, preventing `before_agent_start` from flattening host policy into comma-joined text.
+- Isolated daemon client startup/cache lifecycle per extension factory and made session shutdown synchronous, idempotent, and bounded so a subagent cannot release another session or run stale watcher work.
+
+### Changed
+- Documented and release-gated the maintained OMP compatibility range from `16.1.16` through `19.7.1`.
+
 ## [0.16.4] - 2026-11-23
 
 ### Fixed

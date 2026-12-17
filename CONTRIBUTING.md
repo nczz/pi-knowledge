@@ -47,7 +47,7 @@ Format: `feat|fix|docs|refactor|test: <description>`
 - Integration smoke: `npm run test:e2e`
 - Release-grade integration: `PI_KNOWLEDGE_E2E_PDF=/path/to/file.pdf PI_KNOWLEDGE_E2E_DOCX=/path/to/file.docx npm run test:e2e`
 - Pi dogfood: `pi -e ./extension.js` or a one-shot `pi -e ./extension.js -p "..."`
-- OMP dogfood: `omp -e ./extension.js` or a one-shot `omp -e ./extension.js -p "..."`
+- OMP compatibility endpoints: `npx -y @oh-my-pi/pi-coding-agent@16.1.16 -e ./extension.js -p "..."` and the current documented maximum version; also exercise the locally installed `omp` when it differs.
 - Package contents: `npm pack --dry-run`
 - Standalone MCP: run focused stdio/HTTP unit tests, then exercise both transports from the packed artifact. HTTP verification must cover bearer auth, modern mirrored headers, a legacy session, SSE completion, and clean shutdown.
 - npm 12 scripts: run `npm install-scripts ls`; release readiness requires no unreviewed dependency scripts and exact reviewed pins in `allowScripts`.
@@ -77,6 +77,6 @@ PDF/DOCX fixtures must stay outside the repository. Do not commit private docume
 10. Run `node --experimental-strip-types -e "import('./index.ts')"` and `node -e "import('./extension.js')"`.
 11. Run `npm pack --dry-run` and inspect the package contents, including `extension.js`, `dist/index.js`, MCP/daemon bins, `dist/src/model-worker.js`, `docs/configuration.md`, and `docs/mcp-clients.md`.
 12. Dogfood with `pi -e ./extension.js` or a one-shot prompt.
-13. Dogfood with `omp -e ./extension.js` or a one-shot prompt when the change touches entry shims, native dependencies, storage path resolution, daemon/MCP transports, model-worker startup, lifecycle shutdown, or packaging.
+13. Dogfood the maintained OMP compatibility endpoints (`16.1.16` and the current documented maximum), plus the locally installed OMP when different, whenever the change touches entry shims, schemas, hooks, native dependencies, storage path resolution, daemon/MCP transports, model-worker startup, lifecycle shutdown, or packaging.
 14. Commit with the project commit convention, push `main`, create a GitHub release tag, then run `npm publish`.
 15. Report the final git commit, tag, npm version, and every verification gate, including skipped or unverified gates.

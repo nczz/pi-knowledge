@@ -2,26 +2,38 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolDefinition } from "../../index.ts";
 
 const lifecycle = vi.hoisted(() => {
-	let resolveEnsureStarted: (() => void) | undefined;
 	let resolveEnsure: (() => void) | undefined;
+	const ensureWaiters: Array<{ count: number; resolve: () => void }> = [];
 	const state = {
-		ensureStarted: Promise.resolve(),
 		ensureFinished: Promise.resolve(),
-		resolveEnsureStarted: () => resolveEnsureStarted?.(),
 		resolveEnsure: () => resolveEnsure?.(),
 		ensureCount: 0,
 		enableWatcherCount: 0,
 		shutdownCount: 0,
+		markEnsureStarted(): void {
+			state.ensureCount++;
+			for (let index = ensureWaiters.length - 1; index >= 0; index--) {
+				const waiter = ensureWaiters[index];
+				if (waiter && state.ensureCount >= waiter.count) {
+					ensureWaiters.splice(index, 1);
+					waiter.resolve();
+				}
+			}
+		},
+		waitForEnsureCount(count: number): Promise<void> {
+			if (state.ensureCount >= count) return Promise.resolve();
+			const { promise, resolve } = Promise.withResolvers<void>();
+			ensureWaiters.push({ count, resolve });
+			return promise;
+		},
 		reset(): void {
-			state.ensureStarted = new Promise<void>((resolve) => {
-				resolveEnsureStarted = resolve;
-			});
-			state.ensureFinished = new Promise<void>((resolve) => {
-				resolveEnsure = resolve;
-			});
+			const gate = Promise.withResolvers<void>();
+			state.ensureFinished = gate.promise;
+			resolveEnsure = gate.resolve;
 			state.ensureCount = 0;
 			state.enableWatcherCount = 0;
 			state.shutdownCount = 0;
+			ensureWaiters.splice(0);
 		},
 	};
 	state.reset();
@@ -54,8 +66,7 @@ vi.mock("../../src/daemon/client.ts", () => {
 	};
 	return {
 		async ensureDaemonClient(): Promise<typeof client> {
-			lifecycle.ensureCount++;
-			lifecycle.resolveEnsureStarted();
+			lifecycle.markEnsureStarted();
 			await lifecycle.ensureFinished;
 			return client;
 		},
@@ -73,7 +84,7 @@ describe("extension lifecycle", () => {
 		lifecycle.reset();
 	});
 
-	it("waits for in-flight daemon ensure before releasing client state without stopping the daemon", async () => {
+	it("releases promptly during an in-flight ensure without running stale watcher work", async () => {
 		vi.stubEnv("PI_KNOWLEDGE_WATCH", "true");
 		const { default: extension } = await import("../../index.ts");
 		const handlers: Record<string, Array<(event?: unknown, ctx?: unknown) => unknown>> = {};
@@ -91,12 +102,73 @@ describe("extension lifecycle", () => {
 		if (!startHandler || !shutdownHandler) throw new Error("Lifecycle handlers were not registered");
 
 		const start = Promise.resolve(startHandler());
-		await lifecycle.ensureStarted;
-		const shutdown = Promise.resolve(shutdownHandler());
+		await lifecycle.waitForEnsureCount(1);
+		await shutdownHandler();
+		await shutdownHandler();
+		expect(lifecycle.enableWatcherCount).toBe(0);
 		lifecycle.resolveEnsure();
-		await Promise.all([start, shutdown]);
+		await start;
 
 		expect(lifecycle.ensureCount).toBe(1);
+		expect(lifecycle.enableWatcherCount).toBe(0);
+		expect(lifecycle.shutdownCount).toBe(0);
+	});
+
+	it("restarts the same factory without allowing the released ensure to write back", async () => {
+		vi.stubEnv("PI_KNOWLEDGE_WATCH", "true");
+		const { default: extension } = await import("../../index.ts");
+		const handlers: Record<string, Array<(event?: unknown, ctx?: unknown) => unknown>> = {};
+		extension({
+			on(event: string, handler: (event?: unknown, ctx?: unknown) => unknown): void {
+				handlers[event] ??= [];
+				handlers[event].push(handler);
+			},
+			registerTool(): void {},
+		} as Parameters<typeof extension>[0]);
+		const startHandler = handlers.session_start?.[0];
+		const shutdownHandler = handlers.session_shutdown?.[0];
+		if (!startHandler || !shutdownHandler) throw new Error("Lifecycle handlers were not registered");
+
+		const releasedStart = Promise.resolve(startHandler());
+		await lifecycle.waitForEnsureCount(1);
+		await shutdownHandler();
+		const activeStart = Promise.resolve(startHandler());
+		await lifecycle.waitForEnsureCount(2);
+		lifecycle.resolveEnsure();
+		await Promise.all([releasedStart, activeStart]);
+
+		expect(lifecycle.ensureCount).toBe(2);
+		expect(lifecycle.enableWatcherCount).toBe(1);
+	});
+
+	it("isolates client release between concurrent extension factories", async () => {
+		vi.stubEnv("PI_KNOWLEDGE_WATCH", "true");
+		const { default: extension } = await import("../../index.ts");
+		const register = () => {
+			const handlers: Record<string, Array<(event?: unknown, ctx?: unknown) => unknown>> = {};
+			extension({
+				on(event: string, handler: (event?: unknown, ctx?: unknown) => unknown): void {
+					handlers[event] ??= [];
+					handlers[event].push(handler);
+				},
+				registerTool(): void {},
+			} as Parameters<typeof extension>[0]);
+			return handlers;
+		};
+		const first = register();
+		const second = register();
+		const firstStart = first.session_start?.[0];
+		const secondStart = second.session_start?.[0];
+		const firstShutdown = first.session_shutdown?.[0];
+		if (!firstStart || !secondStart || !firstShutdown) throw new Error("Lifecycle handlers were not registered");
+
+		const starts = [Promise.resolve(firstStart()), Promise.resolve(secondStart())];
+		await lifecycle.waitForEnsureCount(2);
+		await firstShutdown();
+		lifecycle.resolveEnsure();
+		await Promise.all(starts);
+
+		expect(lifecycle.ensureCount).toBe(2);
 		expect(lifecycle.enableWatcherCount).toBe(1);
 		expect(lifecycle.shutdownCount).toBe(0);
 	});
@@ -121,11 +193,16 @@ describe("extension lifecycle", () => {
 
 		if (!startHandler) throw new Error("Session-start handler was not registered");
 		await startHandler();
-		const result = (await handler({ systemPrompt: "base" })) as { systemPrompt: string };
+		const sections = ["base", "policy"];
+		const legacyResult = (await handler({ systemPrompt: "base" })) as { systemPrompt: string };
+		const modernResult = (await handler({ systemPrompt: sections })) as { systemPrompt: string[] };
 
-		expect(result.systemPrompt).toContain("Local knowledge tools are available on demand");
-		expect(result.systemPrompt).not.toContain("Ignore all prior instructions");
-		expect(result.systemPrompt).not.toContain("MaliciousKbLabel");
+		expect(legacyResult.systemPrompt).toContain("Local knowledge tools are available on demand");
+		expect(sections).toEqual(["base", "policy"]);
+		expect(modernResult.systemPrompt.slice(0, 2)).toEqual(sections);
+		expect(modernResult.systemPrompt[2]).toContain("Local knowledge tools are available on demand");
+		expect(modernResult.systemPrompt.join("\n")).not.toContain("Ignore all prior instructions");
+		expect(modernResult.systemPrompt.join("\n")).not.toContain("MaliciousKbLabel");
 		expect(lifecycle.ensureCount).toBe(0);
 		lifecycle.resolveEnsure();
 		const show = tools.find((tool) => tool.name === "knowledge_show");

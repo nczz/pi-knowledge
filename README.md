@@ -357,11 +357,13 @@ For Hugging Face Text Embeddings Inference rerankers, use `PI_KNOWLEDGE_RERANKER
 
 ## Pi and OMP Support
 
-`pi-knowledge` supports Pi and [OMP](https://omp.sh/) through the packaged `extension.js` entry shim. Default session startup stays cold: the extension connects to the selected profile daemon only when a knowledge tool or opt-in auto-injection first needs it. `PI_KNOWLEDGE_WATCH=true` intentionally connects at session start to enable daemon-owned watchers. The host process never opens SQLite, vectors, model workers, or watchers.
+`pi-knowledge` supports Pi and [OMP](https://omp.sh/) through the packaged `extension.js` entry shim. The maintained OMP compatibility range is `16.1.16` through `19.7.1`; release validation exercises both endpoints. The extension keeps the `pi.extensions` manifest accepted by that range, uses plain JSON Schema accepted by OMP, and preserves OMP's sectioned `string[]` system prompt while retaining the single-string shape used by compatible Pi hosts.
+
+Default session startup stays cold: the extension connects to the selected profile daemon only when a knowledge tool or opt-in auto-injection first needs it. `PI_KNOWLEDGE_WATCH=true` intentionally connects at session start to enable daemon-owned watchers. Each host extension factory owns only its client cache and in-flight startup guard; subagent or session shutdown invalidates that local state immediately without waiting on daemon startup and never stops the shared daemon. The host process never opens SQLite, vectors, model workers, or watchers.
 
 The default profile atomically adopts one existing legacy Pi/OMP knowledge directory or creates `~/.pi-knowledge/profiles/default`. `~/.pi-knowledge/profiles.json` keeps that choice stable across Pi, OMP, CLI, and MCP. Explicit `PI_KNOWLEDGE_DIR` / `OMP_KNOWLEDGE_DIR` overrides apply only to the default profile. Named profiles are isolated under `~/.pi-knowledge/profiles/<name>`.
 
-OMP compatibility covers packaged entry loading, native SQLite dependency resolution in the daemon, trusted Node 22+ startup, scoped Windows owner+DACL hardening without SACL privileges, Windows-safe worker transport, parser stdio isolation, and idempotent shutdown. `knowledge_configure` persists an explicit trusted Node path when a packaged host cannot launch the daemon directly.
+OMP compatibility covers packaged entry loading, plain JSON tool schemas, approval tiers, progress/cancellation, section-preserving prompt hooks, factory-local session lifecycle, native SQLite dependency resolution in the daemon, trusted Node 22+ startup, scoped Windows owner+DACL hardening without SACL privileges, Windows-safe worker transport, and parser stdio isolation. `knowledge_configure` persists an explicit trusted Node path when a packaged host cannot launch the daemon directly.
 
 ## Large Project Indexing
 

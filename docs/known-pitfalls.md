@@ -375,6 +375,12 @@ Windows PowerShell把`-Command`後的tokens當成command text；Node `execFileSy
 安全路徑應讓`-Command`後只保留script，並透過dedicated child environment variable或其他不需shell quoting的channel傳入path。不得把path直接插入PowerShell source，也不得為了相容性跳過ACL hardening。Windows hardening只能讀寫`Owner | Access` sections：用typed `DirectoryInfo`/`FileInfo`取得owner+DACL，必要時建立新的 owner+DACL descriptor並以`SetAccessControl`寫回，絕不載入或persist Group/Audit/SACL。這避免要求`SeSecurityPrivilege`並保留既有SACL/group資料。每次操作要先semantic check、只在需要時寫入、再post-verify；private path與ancestor trust應在同一PowerShell process完成。
 stderr需pipe並以bounded訊息回報；包含空白、apostrophe與Unicode的路徑、既有protected directory、SACL fixture與重複hardening，必須在真實Windows PowerShell 5.1上驗證。讀取會被atomic replace的private runtime file時，先完成較慢的ACL驗證，再建立`lstat`／`open` identity window；反向順序會讓正常daemon manifest更新在ACL subprocess期間被誤判成path replacement。Shutdown刪除manifest／lock後，reader若收到錯誤只能在path已確認不存在時視為正常缺席；path仍存在的ACL或parse錯誤必須fail closed。
 
+## OMP prompt sections與subagent lifecycle不能用module-global字串狀態
+
+OMP `before_agent_start.systemPrompt`是有順序的`string[]`。`${event.systemPrompt}`會經JavaScript陣列字串化變成逗號分隔文字，破壞system prompt section boundary、provider caching與後續extension chaining。相容adapter必須保留輸入shape：OMP陣列追加一個section；只在Pi-compatible host傳入單一字串時回傳字串。
+
+OMP的subagent可建立或重用extension runtime，ES module state則可能被多個factory共享。Daemon本身可以跨session共享，但client cache、in-flight ensure與shutdown generation不能放module scope，否則child shutdown會釋放parent state。這些guard必須在任何`await`前更新；shutdown只同步失效local state，不等待daemon startup，也不停止profile daemon。晚到的ensure只能settle，不能再寫回client或啟動watcher。
+
 ## onnxruntime exit crash (macOS arm64)
 
 **症狀**: Pi 結束時 `libc++abi: terminating due to uncaught exception of type std::__1::system_error: mutex lock failed: Invalid argument`

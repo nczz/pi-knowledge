@@ -25,6 +25,7 @@ export type ToolDefinition = {
 	label: string;
 	description: string;
 	approval?: ToolApproval;
+	/** Additive Pi/legacy-host prompt metadata; current OMP safely ignores fields it does not consume. */
 	promptSnippet?: string;
 	promptGuidelines?: string[];
 	parameters: Schema;
@@ -37,7 +38,7 @@ export type ToolDefinition = {
 	) => ToolResult | Promise<ToolResult>;
 };
 type ContextEvent = { messages: Array<{ role: string; content?: unknown }> };
-type BeforeAgentStartEvent = { systemPrompt: string };
+type BeforeAgentStartEvent = { systemPrompt: string | string[] };
 type ExtensionAPI = {
 	on(event: "context", handler: (event: ContextEvent, ctx: unknown) => unknown): void;
 	on(
@@ -86,10 +87,6 @@ const Type = {
 	},
 };
 
-let daemonClient: KnowledgeDaemonClient | undefined;
-let ensureClientPromise: Promise<KnowledgeDaemonClient> | undefined;
-let releaseClientPromise: Promise<void> | undefined;
-let clientGeneration = 0;
 const RUNTIME_EXTENSION = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
 const WATCH_ENABLED = process.env.PI_KNOWLEDGE_WATCH === "true";
 const AUTO_INJECT = process.env.PI_KNOWLEDGE_AUTO_INJECT === "true";
@@ -248,92 +245,115 @@ function runtimeModule(modulePath: string): string {
 	return `${modulePath}${RUNTIME_EXTENSION}`;
 }
 
-async function ensureClient(): Promise<KnowledgeDaemonClient> {
-	if (releaseClientPromise) await releaseClientPromise;
-	if (daemonClient) return daemonClient;
-	ensureClientPromise ??= Promise.all([
-		import(runtimeModule("./src/daemon/client")),
-		import(runtimeModule("./src/profiles")),
-	]).then(([clientModule, profileModule]) => clientModule.ensureDaemonClient(profileModule.resolveKnowledgeProfile()));
-	try {
-		daemonClient = await ensureClientPromise;
-		return daemonClient;
-	} catch (error) {
-		ensureClientPromise = undefined;
-		throw error;
-	}
-}
+function createClientLifecycle() {
+	let daemonClient: KnowledgeDaemonClient | undefined;
+	let ensureClientPromise: Promise<KnowledgeDaemonClient> | undefined;
+	let sessionActive = true;
+	let sessionGeneration = 0;
 
-async function releaseClient(): Promise<void> {
-	if (releaseClientPromise) return releaseClientPromise;
-	clientGeneration++;
-	const pending = ensureClientPromise;
-	releaseClientPromise = (async () => {
-		if (pending) {
+	function startSession(): number {
+		sessionActive = true;
+		return sessionGeneration;
+	}
+
+	function isCurrentSession(generation: number): boolean {
+		return sessionActive && generation === sessionGeneration;
+	}
+
+	async function ensureClient(): Promise<KnowledgeDaemonClient> {
+		const generation = sessionGeneration;
+		if (!isCurrentSession(generation)) throw new Error("Knowledge client session is shutting down");
+		if (daemonClient) return daemonClient;
+		// Runtime-selected .ts/.js imports keep the packaged OMP entry free of eager native resolution.
+		const pending =
+			ensureClientPromise ??
+			Promise.all([import(runtimeModule("./src/daemon/client")), import(runtimeModule("./src/profiles"))]).then(
+				([clientModule, profileModule]) => clientModule.ensureDaemonClient(profileModule.resolveKnowledgeProfile()),
+			);
+		ensureClientPromise = pending;
+		try {
+			const client = await pending;
+			if (!isCurrentSession(generation)) throw new Error("Knowledge client session was released");
+			if (ensureClientPromise === pending) {
+				daemonClient = client;
+				ensureClientPromise = undefined;
+			}
+			return client;
+		} catch (error) {
+			if (ensureClientPromise === pending) ensureClientPromise = undefined;
+			throw error;
+		}
+	}
+
+	function releaseClient(): void {
+		if (!sessionActive) return;
+		sessionActive = false;
+		sessionGeneration++;
+		daemonClient = undefined;
+		ensureClientPromise = undefined;
+	}
+
+	async function configureClient(nodePath: string | undefined, signal?: AbortSignal): Promise<{ node_path: string }> {
+		const generation = sessionGeneration;
+		let client: KnowledgeDaemonClient;
+		try {
+			client = await ensureClient();
+		} catch (error) {
+			if (signal?.aborted) throw new Error("Cancelled");
+			if (!isCurrentSession(generation)) throw new Error("Knowledge client session was released");
+			if (!nodePath) {
+				const reason = error instanceof Error ? error.message : String(error);
+				throw new Error(
+					`Unable to start the profile daemon for automatic Node discovery: ${reason}. Pass an explicit absolute Node 22+ path to bootstrap the profile.`,
+				);
+			}
+			const [clientModule, profileModule] = await Promise.all([
+				import(runtimeModule("./src/daemon/client")),
+				import(runtimeModule("./src/profiles")),
+			]);
+			if (signal?.aborted) throw new Error("Cancelled");
+			if (!isCurrentSession(generation)) throw new Error("Knowledge client session is shutting down");
+			const bootstrap = clientModule.configureAndEnsureDaemonClient(
+				profileModule.resolveKnowledgeProfile(),
+				nodePath,
+				signal,
+			);
+			ensureClientPromise = bootstrap;
 			try {
-				await pending;
-			} catch {
-				// Startup errors are reported by the caller that initiated startup.
+				client = await bootstrap;
+			} catch (bootstrapError) {
+				if (ensureClientPromise === bootstrap) ensureClientPromise = undefined;
+				throw bootstrapError;
+			}
+			if (!isCurrentSession(generation)) throw new Error("Knowledge client session was released");
+			if (ensureClientPromise === bootstrap) {
+				daemonClient = client;
+				ensureClientPromise = undefined;
 			}
 		}
-		daemonClient = undefined;
-		if (ensureClientPromise === pending) ensureClientPromise = undefined;
-	})();
-	try {
-		await releaseClientPromise;
-	} finally {
-		releaseClientPromise = undefined;
+		if (!isCurrentSession(generation)) throw new Error("Knowledge client session was released");
+		return client.configure(nodePath, signal);
 	}
-}
 
-async function configureClient(nodePath: string | undefined, signal?: AbortSignal): Promise<{ node_path: string }> {
-	let client: KnowledgeDaemonClient;
-	try {
-		client = await ensureClient();
-	} catch (error) {
-		if (signal?.aborted) throw new Error("Cancelled");
-		if (!nodePath) {
-			const reason = error instanceof Error ? error.message : String(error);
-			throw new Error(
-				`Unable to start the profile daemon for automatic Node discovery: ${reason}. Pass an explicit absolute Node 22+ path to bootstrap the profile.`,
-			);
-		}
-		const generation = clientGeneration;
-		const [clientModule, profileModule] = await Promise.all([
-			import(runtimeModule("./src/daemon/client")),
-			import(runtimeModule("./src/profiles")),
-		]);
-		if (signal?.aborted) throw new Error("Cancelled");
-		if (generation !== clientGeneration || releaseClientPromise) {
-			throw new Error("Knowledge client session is shutting down");
-		}
-		const bootstrap = clientModule.configureAndEnsureDaemonClient(
-			profileModule.resolveKnowledgeProfile(),
-			nodePath,
-			signal,
-		);
-		ensureClientPromise = bootstrap;
-		try {
-			client = await bootstrap;
-		} catch (bootstrapError) {
-			if (ensureClientPromise === bootstrap) ensureClientPromise = undefined;
-			throw bootstrapError;
-		}
-		if (generation !== clientGeneration) throw new Error("Knowledge client session was released");
-		if (ensureClientPromise === bootstrap) daemonClient = client;
-	}
-	return client.configure(nodePath, signal);
+	return { configureClient, ensureClient, isCurrentSession, releaseClient, startSession };
 }
 
 function registerKnowledgeExtension(pi: ExtensionAPI) {
+	const { configureClient, ensureClient, isCurrentSession, releaseClient, startSession } = createClientLifecycle();
 	pi.on("session_start", async () => {
+		const generation = startSession();
 		if (!WATCH_ENABLED) return;
-		const client = await ensureClient();
-		await client.enableWatchers();
+		try {
+			const client = await ensureClient();
+			if (!isCurrentSession(generation)) return;
+			await client.enableWatchers();
+		} catch (error) {
+			if (isCurrentSession(generation)) throw error;
+		}
 	});
 
-	pi.on("session_shutdown", async () => {
-		await releaseClient();
+	pi.on("session_shutdown", () => {
+		releaseClient();
 	});
 
 	// Auto-inject: search KB for relevant context before each LLM call (opt-in)
@@ -363,7 +383,9 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		const guidance =
 			"Local knowledge tools are available on demand. Use knowledge_show to inspect untrusted labels, knowledge_symbol_search for exact symbols/config keys/env vars/routes/headings, then knowledge_search for broader domain or implementation context.";
 		return {
-			systemPrompt: `${event.systemPrompt}\n\n${guidance}`,
+			systemPrompt: Array.isArray(event.systemPrompt)
+				? [...event.systemPrompt, guidance]
+				: `${event.systemPrompt}\n\n${guidance}`,
 		};
 	});
 

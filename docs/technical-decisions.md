@@ -543,3 +543,27 @@ CommonJS dependencies。
 - 顯式 owner讓失敗後的 release、跨 KB write availability與 busy attribution可直接測試及觀測。
 - Typed busy contract避免 provider/runtime error文字碰巧含有“already running”時形成 watcher retry amplification。
 - 不從 job row推導 lock狀態，保留 atomic generation與 fail-closed mutation安全邊界。
+
+---
+
+## ADR-027: Pi／OMP prompt shape 與 factory-local client lifecycle
+
+**狀態**: 已決定
+
+**背景**: OMP `16.1.16` 到 `19.7.1` 的 `before_agent_start.systemPrompt` 都是有順序的 `string[]`；部分 Pi-compatible host仍傳單一字串。把陣列插入 template literal會以逗號壓平所有prompt sections。OMP也會為subagent建立或重用extension runtime；module-global client cache讓任一session的`session_shutdown`能清除其他session正在使用或啟動中的client。最新版OMP另把shutdown handler限制為短時間，等待daemon startup不適合作為session cleanup。
+
+**決策**:
+- `before_agent_start`依輸入shape回傳：陣列追加獨立guidance section，字串追加兩個換行後的guidance；不以字串轉型壓平host prompt。
+- Daemon client、single-flight ensure、session generation與active guard都放在每次extension factory呼叫的closure，不放module scope。
+- `session_shutdown`在任何`await`前同步失效本session generation並清除local references；未完成的ensure可自行settle，但不得寫回、啟用watcher或影響其他factory。
+- Session cleanup不呼叫daemon shutdown。Shared daemon、SQLite、vectors、watchers與model worker繼續由profile daemon擁有。
+- 保留Pi prompt metadata作為additive compatibility fields；核心功能只依賴description、schema、execute與正式hook contract。
+
+**理由**:
+- 同時涵蓋OMP sectioned prompt與Pi single-string host，不需要host/version detection。
+- Factory-local guard符合OMP subagent隔離語意，也讓repeated shutdown idempotent。
+- 同步cleanup符合OMP bounded shutdown budget，且不以等待shared daemon startup換取表面上的順序。
+
+**驗證邊界**:
+- Release至少以OMP `16.1.16`與當前最新支援版載入packaged extension並檢查tool/hook registration。
+- Unit tests必須覆蓋兩種prompt shape、in-flight ensure期間shutdown、重複cleanup與兩個factory並行時的隔離。

@@ -88,8 +88,11 @@ pi.on("session_shutdown", async () => {});             // 清理
 
 ```typescript
 pi.on("before_agent_start", (event) => {
+  const guidance = "Your custom instruction here";
   return {
-    systemPrompt: `${event.systemPrompt}\n\nYour custom instruction here`,
+    systemPrompt: Array.isArray(event.systemPrompt)
+      ? [...event.systemPrompt, guidance] // OMP: preserve ordered sections
+      : `${event.systemPrompt}\n\n${guidance}`, // Pi-compatible single-string hosts
   };
 });
 ```
