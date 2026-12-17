@@ -194,19 +194,27 @@ describe("extension lifecycle", () => {
 		if (!startHandler) throw new Error("Session-start handler was not registered");
 		await startHandler();
 		const sections = ["base", "policy"];
-		const legacyResult = (await handler({ systemPrompt: "base" })) as { systemPrompt: string };
-		const modernResult = (await handler({ systemPrompt: sections })) as { systemPrompt: string[] };
+		const earliestPiResult = (await handler({ prompt: "base" })) as { systemPromptAppend: string };
+		const singleStringResult = (await handler({ systemPrompt: "base" })) as { systemPrompt: string };
+		const sectionedResult = (await handler({ systemPrompt: sections })) as { systemPrompt: string[] };
 
-		expect(legacyResult.systemPrompt).toContain("Local knowledge tools are available on demand");
+		expect(earliestPiResult.systemPromptAppend).toContain("Local knowledge tools are available on demand");
+		expect(singleStringResult.systemPrompt).toContain("Local knowledge tools are available on demand");
 		expect(sections).toEqual(["base", "policy"]);
-		expect(modernResult.systemPrompt.slice(0, 2)).toEqual(sections);
-		expect(modernResult.systemPrompt[2]).toContain("Local knowledge tools are available on demand");
-		expect(modernResult.systemPrompt.join("\n")).not.toContain("Ignore all prior instructions");
-		expect(modernResult.systemPrompt.join("\n")).not.toContain("MaliciousKbLabel");
+		expect(sectionedResult.systemPrompt.slice(0, 2)).toEqual(sections);
+		expect(sectionedResult.systemPrompt[2]).toContain("Local knowledge tools are available on demand");
+		expect(sectionedResult.systemPrompt.join("\n")).not.toContain("Ignore all prior instructions");
+		expect(sectionedResult.systemPrompt.join("\n")).not.toContain("MaliciousKbLabel");
 		expect(lifecycle.ensureCount).toBe(0);
 		lifecycle.resolveEnsure();
 		const show = tools.find((tool) => tool.name === "knowledge_show");
 		if (!show?.execute) throw new Error("knowledge_show was not registered");
+		const controller = new AbortController();
+		controller.abort();
+		await expect(Reflect.apply(show.execute, undefined, ["show", {}, () => {}, {}, controller.signal])).rejects.toThrow(
+			"Cancelled",
+		);
+		expect(lifecycle.ensureCount).toBe(0);
 		await show.execute("show", {}, undefined, undefined, undefined);
 		expect(lifecycle.ensureCount).toBe(1);
 	});

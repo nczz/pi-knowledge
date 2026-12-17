@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.6] - 2026-12-18
+
+### Fixed
+- Preserved Pi's append-only `before_agent_start` contract from `0.35.0`–`0.38.x` and normalized both historical tool execution argument orders without weakening cancellation, progress, or execution-context handling.
+
+### Changed
+- Added a release-gated Pi compatibility matrix covering API/package boundaries and every published Pi version in the maintained `0.35.0`–`1.10.0` range, with explicit reporting for upstream-unloadable `0.70.3`.
+
 ## [0.16.5] - 2026-12-18
 
 ### Fixed

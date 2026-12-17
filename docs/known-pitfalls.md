@@ -381,6 +381,12 @@ OMP `before_agent_start.systemPrompt`是有順序的`string[]`。`${event.system
 
 OMP的subagent可建立或重用extension runtime，ES module state則可能被多個factory共享。Daemon本身可以跨session共享，但client cache、in-flight ensure與shutdown generation不能放module scope，否則child shutdown會釋放parent state。這些guard必須在任何`await`前更新；shutdown只同步失效local state，不等待daemon startup，也不停止profile daemon。晚到的ensure只能settle，不能再寫回client或啟動watcher。
 
+## Pi `before_agent_start`與tool `execute`有兩個正式歷史合約
+
+Pi unified extensions從`0.35.0`開始，但早期版本不是現行API的子集合。`0.35.0`–`0.38.x`只接受`systemPromptAppend`，event沒有`systemPrompt`；直接做字串插值會產生`undefined`且guidance不會被host採用。`0.39.0`起才使用單一字串replacement。
+
+Tool `execute`也在`0.51.0`交換參數順序：舊版為`(id, params, onUpdate, ctx, signal)`，新版為`(id, params, signal, onUpdate, ctx)`。只把兩邊都標成optional會靜默把callback當signal、把context當update，造成取消失效、progress消失或filesystem policy遺失。相容層應在註冊邊界依AbortSignal/callback/context shape正規化一次，工具內部只保留一種順序；測試必須用舊版正式loader實際傳入舊順序，不能只mock新版型別。Published Pi `0.70.3`本身會在extension loading前import未封裝的`src/utils/paths.js`，因此不能宣稱相容；full matrix應驗證這個精確upstream failure，而不是跳過或把host package defect算成extension regression。
+
 ## onnxruntime exit crash (macOS arm64)
 
 **症狀**: Pi 結束時 `libc++abi: terminating due to uncaught exception of type std::__1::system_error: mutex lock failed: Invalid argument`

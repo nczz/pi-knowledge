@@ -1,6 +1,6 @@
 {
 	"name": "pi-knowledge",
-	"version": "0.16.5",
+	"version": "0.16.6",
 	"description": "Local-first RAG knowledge server for Pi, OMP, and MCP agents with hybrid code/doc search, reranking, diagnostics, and large-project indexing",
 	"type": "module",
 	"main": "dist/index.js",
@@ -54,6 +54,7 @@
 		"prepack": "npm run typecheck && npm run build",
 		"test": "vitest --run test/unit/",
 		"test:e2e": "vitest --run test/e2e/",
+		"test:compat:pi": "npm run build && node test/compat/pi-host-matrix.mjs",
 		"typecheck": "tsc -p tsconfig.json --noEmit",
 		"bench": "vitest bench test/bench/"
 	},

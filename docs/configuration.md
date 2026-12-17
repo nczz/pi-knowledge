@@ -149,7 +149,9 @@ When `PI_KNOWLEDGE_E2E_PDF` or `PI_KNOWLEDGE_E2E_DOCX` is unset, `npm run test:e
 
 ## Pi and OMP Support
 
-`pi-knowledge` supports direct Pi extension loading through `pi -e ./extension.js` and OMP-compatible loading through the same packaged entry shim. The root `extension.js` and `index.ts` stay startup-light so install-time validation can inspect the extension without resolving native runtime dependencies such as `better-sqlite3` or `onnxruntime-node`.
+`pi-knowledge` supports direct Pi extension loading through `pi -e ./extension.js` and OMP-compatible loading through the same packaged entry shim. The maintained Pi range is `0.35.0` through `1.10.0`: `0.35.0` is the first unified extension release, `0.39.0` replaced append-only prompt results with single-string prompt replacement, `0.51.0` changed the tool execution argument order, `0.74.0` moved publishing from `@mariozechner` to `@earendil-works`, and `1.0.0` began the stable major line. Published `0.70.3` is upstream-unloadable because its package imports a missing `src/utils/paths.js` before extension loading. `npm run test:compat:pi` checks loadable API/package boundaries; `npm run test:compat:pi -- --all` installs every published version in the range with lifecycle scripts disabled and reports the known `0.70.3` host defect explicitly.
+
+The root `extension.js` and `index.ts` stay startup-light so install-time validation can inspect the extension without resolving native runtime dependencies such as `better-sqlite3` or `onnxruntime-node`.
 
 Minimal Ubuntu/Debian servers need native build tools before `omp install npm:pi-knowledge`,
 because OMP's Bun-based npm install compiles `better-sqlite3` from source when Bun cannot use
@@ -170,4 +172,4 @@ Compatibility guarantees:
 - OMP path resolution can use `OMP_KNOWLEDGE_DIR`, `OMP_CODING_AGENT_DIR`, and `OMP_PROFILE`.
 - Existing default Pi knowledge data can remain visible under the default OMP home root through the legacy `~/.pi/knowledge` fallback described above.
 
-Release validation should include both Pi and OMP when compatibility-sensitive code changes touch entry shims, native dependency loading, storage path resolution, model-worker startup, or lifecycle shutdown.
+Release validation must include the Pi boundary matrix and real local Pi dogfood. Compatibility-sensitive releases must additionally run the full published Pi matrix. Pi and OMP both remain required when changes touch entry shims, schemas, hooks, native dependency loading, storage path resolution, model-worker startup, or lifecycle shutdown.

@@ -46,7 +46,9 @@ Format: `feat|fix|docs|refactor|test: <description>`
 - Static startup smoke: `node --experimental-strip-types -e "import('./index.ts')"` and `node -e "import('./extension.js')"`
 - Integration smoke: `npm run test:e2e`
 - Release-grade integration: `PI_KNOWLEDGE_E2E_PDF=/path/to/file.pdf PI_KNOWLEDGE_E2E_DOCX=/path/to/file.docx npm run test:e2e`
-- Pi dogfood: `pi -e ./extension.js` or a one-shot `pi -e ./extension.js -p "..."`
+- Pi compatibility boundaries: `npm run test:compat:pi`
+- Complete published Pi range: `npm run test:compat:pi -- --all` (requires npm registry access)
+- Real Pi dogfood: `pi -e ./extension.js` or a one-shot `pi -e ./extension.js -p "..."`
 - OMP compatibility endpoints: `npx -y @oh-my-pi/pi-coding-agent@16.1.16 -e ./extension.js -p "..."` and the current documented maximum version; also exercise the locally installed `omp` when it differs.
 - Package contents: `npm pack --dry-run`
 - Standalone MCP: run focused stdio/HTTP unit tests, then exercise both transports from the packed artifact. HTTP verification must cover bearer auth, modern mirrored headers, a legacy session, SSE completion, and clean shutdown.
@@ -76,7 +78,8 @@ PDF/DOCX fixtures must stay outside the repository. Do not commit private docume
 9. Run release-grade e2e with `PI_KNOWLEDGE_E2E_PDF` and `PI_KNOWLEDGE_E2E_DOCX` pointing to local external fixtures.
 10. Run `node --experimental-strip-types -e "import('./index.ts')"` and `node -e "import('./extension.js')"`.
 11. Run `npm pack --dry-run` and inspect the package contents, including `extension.js`, `dist/index.js`, MCP/daemon bins, `dist/src/model-worker.js`, `docs/configuration.md`, and `docs/mcp-clients.md`.
-12. Dogfood with `pi -e ./extension.js` or a one-shot prompt.
-13. Dogfood the maintained OMP compatibility endpoints (`16.1.16` and the current documented maximum), plus the locally installed OMP when different, whenever the change touches entry shims, schemas, hooks, native dependencies, storage path resolution, daemon/MCP transports, model-worker startup, lifecycle shutdown, or packaging.
-14. Commit with the project commit convention, push `main`, create a GitHub release tag, then run `npm publish`.
-15. Report the final git commit, tag, npm version, and every verification gate, including skipped or unverified gates.
+12. Run the Pi compatibility boundary matrix with `npm run test:compat:pi`. For compatibility-sensitive releases, also run `npm run test:compat:pi -- --all` across every published version in the maintained range.
+13. Dogfood the locally installed Pi with `pi -e ./extension.js` or a one-shot prompt.
+14. Dogfood the maintained OMP compatibility endpoints (`16.1.16` and the current documented maximum), plus the locally installed OMP when different, whenever the change touches entry shims, schemas, hooks, native dependencies, storage path resolution, daemon/MCP transports, model-worker startup, lifecycle shutdown, or packaging.
+15. Commit with the project commit convention, push `main`, create a GitHub release tag, then run `npm publish`.
+16. Report the final git commit, tag, npm version, and every verification gate, including skipped or unverified gates.

@@ -357,13 +357,15 @@ For Hugging Face Text Embeddings Inference rerankers, use `PI_KNOWLEDGE_RERANKER
 
 ## Pi and OMP Support
 
-`pi-knowledge` supports Pi and [OMP](https://omp.sh/) through the packaged `extension.js` entry shim. The maintained OMP compatibility range is `16.1.16` through `19.7.1`; release validation exercises both endpoints. The extension keeps the `pi.extensions` manifest accepted by that range, uses plain JSON Schema accepted by OMP, and preserves OMP's sectioned `string[]` system prompt while retaining the single-string shape used by compatible Pi hosts.
+`pi-knowledge` supports Pi and [OMP](https://omp.sh/) through the packaged `extension.js` entry shim. The maintained Pi range is `0.35.0` through `1.10.0`, covering every loadable unified-extension release. Release validation checks every published version in that range across the `@mariozechner/pi-coding-agent` and `@earendil-works/pi-coding-agent` package scopes. Published Pi `0.70.3` cannot load any extension because its package imports a missing `src/utils/paths.js`; the matrix verifies and reports that upstream defect instead of claiming compatibility. The adapter preserves Pi `0.35.0`–`0.38.x` append-only prompts, Pi `0.39.0+` single-string prompts, both tool execution argument orders split at `0.51.0`, and current cancellation/progress/context behavior.
+
+The maintained OMP compatibility range is `16.1.16` through `19.7.1`; release validation exercises both endpoints. The extension keeps the `pi.extensions` manifest accepted by that range, uses plain JSON Schema accepted by OMP, and preserves OMP's sectioned `string[]` system prompt.
 
 Default session startup stays cold: the extension connects to the selected profile daemon only when a knowledge tool or opt-in auto-injection first needs it. `PI_KNOWLEDGE_WATCH=true` intentionally connects at session start to enable daemon-owned watchers. Each host extension factory owns only its client cache and in-flight startup guard; subagent or session shutdown invalidates that local state immediately without waiting on daemon startup and never stops the shared daemon. The host process never opens SQLite, vectors, model workers, or watchers.
 
 The default profile atomically adopts one existing legacy Pi/OMP knowledge directory or creates `~/.pi-knowledge/profiles/default`. `~/.pi-knowledge/profiles.json` keeps that choice stable across Pi, OMP, CLI, and MCP. Explicit `PI_KNOWLEDGE_DIR` / `OMP_KNOWLEDGE_DIR` overrides apply only to the default profile. Named profiles are isolated under `~/.pi-knowledge/profiles/<name>`.
 
-OMP compatibility covers packaged entry loading, plain JSON tool schemas, approval tiers, progress/cancellation, section-preserving prompt hooks, factory-local session lifecycle, native SQLite dependency resolution in the daemon, trusted Node 22+ startup, scoped Windows owner+DACL hardening without SACL privileges, Windows-safe worker transport, and parser stdio isolation. `knowledge_configure` persists an explicit trusted Node path when a packaged host cannot launch the daemon directly.
+Compatibility coverage includes packaged entry loading, plain JSON tool schemas, tool registration and cancellation, prompt hooks, session lifecycle, native SQLite dependency resolution in the daemon, trusted Node 22+ startup, scoped Windows owner+DACL hardening without SACL privileges, Windows-safe worker transport, and parser stdio isolation. `knowledge_configure` persists an explicit trusted Node path when a packaged host cannot launch the daemon directly.
 
 ## Large Project Indexing
 

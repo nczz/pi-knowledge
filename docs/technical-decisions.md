@@ -567,3 +567,27 @@ CommonJS dependencies。
 **驗證邊界**:
 - Release至少以OMP `16.1.16`與當前最新支援版載入packaged extension並檢查tool/hook registration。
 - Unit tests必須覆蓋兩種prompt shape、in-flight ensure期間shutdown、重複cleanup與兩個factory並行時的隔離。
+
+---
+
+## ADR-028: Pi完整 unified-extension版本相容層與發行矩陣
+
+**狀態**: 已決定
+
+**背景**: Pi的unified extension API從`0.35.0`開始。`0.35.0`–`0.38.x`的`before_agent_start`沒有輸入system prompt，只接受`systemPromptAppend`；`0.39.0`起改為單一字串`systemPrompt` replacement。`0.35.0`–`0.50.x`的tool `execute`順序是`onUpdate, ctx, signal`，`0.51.0`起則是`signal, onUpdate, ctx`。發行package在`0.74.0`從`@mariozechner/pi-coding-agent`移至`@earendil-works/pi-coding-agent`。只測最新版會漏掉實際存在的hook、argument order與package boundary。
+
+**決策**:
+- 維護範圍定為第一個unified extension release `0.35.0`至目前驗證上限`1.10.0`；published `0.70.3`因package在extension loading前import缺少的`src/utils/paths.js`而排除，matrix必須驗證並明確回報此upstream defect。
+- Prompt adapter依輸入合約分流：沒有`systemPrompt`時只回傳`systemPromptAppend`；單字串與OMP section array各自保留shape。
+- Tool registration包一層低成本runtime normalization；依AbortSignal、update callback與context位置辨識兩種正式歷史順序，再把統一後的`signal, onUpdate, ctx`交給工具實作。
+- `test/compat/pi-host-matrix.mjs`使用各版本正式extension loader，驗證packaged entry、13個tool/schema、prompt hook、session lifecycle與aborted tool call。安裝一律`--ignore-scripts`且放在暫存目錄；historical workspace companion packages必須釘在同一版本，避免npm caret resolution把後來不相容的patch混入舊host。
+- 預設矩陣固定覆蓋API、package scope、CLI layout與major release boundaries；`--all`從兩個官方npm scope取得版本清單並測試範圍內每個published release，已知host package defect只能用精確版本與精確失敗原因列入例外。
+
+**理由**:
+- 支援範圍由可執行host contract決定，不以「入口可import」代替工具實際註冊與呼叫。
+- Runtime feature detection比版本偵測穩定，亦不要求host暴露版本資訊。
+- Boundary matrix適合日常回歸；完整published matrix作為compatibility-sensitive release gate，避免每次一般單元測試都下載大量歷史套件。
+
+**驗證邊界**:
+- Registry matrix不驗證模型provider、TUI rendering、OS-specific native dependency或真實daemon search；最新版仍需獨立執行local Pi dogfood。
+- 發布新Pi上限前必須先把新版本加入固定boundary matrix、跑完整published matrix，再更新本ADR、README、configuration與AGENTS合約。

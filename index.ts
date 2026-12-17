@@ -38,7 +38,7 @@ export type ToolDefinition = {
 	) => ToolResult | Promise<ToolResult>;
 };
 type ContextEvent = { messages: Array<{ role: string; content?: unknown }> };
-type BeforeAgentStartEvent = { systemPrompt: string | string[] };
+type BeforeAgentStartEvent = { systemPrompt?: string | string[] };
 type ExtensionAPI = {
 	on(event: "context", handler: (event: ContextEvent, ctx: unknown) => unknown): void;
 	on(
@@ -48,6 +48,63 @@ type ExtensionAPI = {
 	on(event: "session_start" | "session_shutdown", handler: (event: unknown, ctx: unknown) => unknown): void;
 	registerTool(tool: ToolDefinition): void;
 };
+
+function isAbortSignal(value: unknown): value is AbortSignal {
+	if (typeof value !== "object" || value === null) return false;
+	const candidate = value as { aborted?: unknown; addEventListener?: unknown };
+	return typeof candidate.aborted === "boolean" && typeof candidate.addEventListener === "function";
+}
+
+function isToolExecutionContext(value: unknown): value is ToolExecutionContext {
+	return typeof value === "object" && value !== null && !isAbortSignal(value);
+}
+
+function invokeCompatibleTool(
+	execute: NonNullable<ToolDefinition["execute"]>,
+	toolCallId: string,
+	params: Record<string, unknown>,
+	thirdArgument: unknown,
+	fourthArgument: unknown,
+	fifthArgument: unknown,
+): ToolResult | Promise<ToolResult> {
+	const usesLegacyOrder =
+		typeof thirdArgument === "function" ||
+		isAbortSignal(fifthArgument) ||
+		(fifthArgument === undefined &&
+			fourthArgument !== undefined &&
+			typeof fourthArgument !== "function" &&
+			!isAbortSignal(fourthArgument));
+	if (usesLegacyOrder) {
+		return execute(
+			toolCallId,
+			params,
+			isAbortSignal(fifthArgument) ? fifthArgument : undefined,
+			typeof thirdArgument === "function" ? (thirdArgument as ToolUpdate) : undefined,
+			isToolExecutionContext(fourthArgument) ? fourthArgument : undefined,
+		);
+	}
+	return execute(
+		toolCallId,
+		params,
+		isAbortSignal(thirdArgument) ? thirdArgument : undefined,
+		typeof fourthArgument === "function" ? (fourthArgument as ToolUpdate) : undefined,
+		isToolExecutionContext(fifthArgument) ? fifthArgument : undefined,
+	);
+}
+
+function registerCompatibleTool(pi: ExtensionAPI, tool: ToolDefinition): void {
+	const execute = tool.execute;
+	if (!execute) {
+		pi.registerTool(tool);
+		return;
+	}
+	pi.registerTool({
+		...tool,
+		execute(toolCallId, params, signalOrUpdate, updateOrContext, contextOrSignal) {
+			return invokeCompatibleTool(execute, toolCallId, params, signalOrUpdate, updateOrContext, contextOrSignal);
+		},
+	});
+}
 
 type Schema = Record<string, unknown> & { optional?: true };
 
@@ -382,6 +439,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event) => {
 		const guidance =
 			"Local knowledge tools are available on demand. Use knowledge_show to inspect untrusted labels, knowledge_symbol_search for exact symbols/config keys/env vars/routes/headings, then knowledge_search for broader domain or implementation context.";
+		if (event.systemPrompt === undefined) return { systemPromptAppend: guidance };
 		return {
 			systemPrompt: Array.isArray(event.systemPrompt)
 				? [...event.systemPrompt, guidance]
@@ -389,7 +447,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		};
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_plan",
 		label: "Knowledge Plan",
 		description:
@@ -463,7 +521,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_configure",
 		label: "Knowledge Configure",
 		description: "Configure pi-knowledge runtime settings such as the isolated worker Node executable",
@@ -499,7 +557,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_add",
 		label: "Knowledge Add",
 		description: "Index files, directories, URLs, PDFs, DOCX, or text into a named knowledge base for semantic search",
@@ -578,7 +636,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_search",
 		label: "Knowledge Search",
 		description: "Search indexed knowledge bases using lexical BM25, semantic vectors, reranking, and filters",
@@ -724,7 +782,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_symbol_search",
 		label: "Knowledge Symbol Search",
 		description:
@@ -794,7 +852,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_update",
 		label: "Knowledge Update",
 		description: "Incrementally re-index a source-backed knowledge base with a retained file, directory, or URL source",
@@ -819,7 +877,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_status",
 		label: "Knowledge Status",
 		description:
@@ -850,7 +908,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_doctor",
 		label: "Knowledge Doctor",
 		description: "Diagnose knowledge base health, skipped files, stale indexes, stuck jobs, and recommended fixes",
@@ -883,7 +941,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_show",
 		label: "Knowledge Show",
 		description: "List all indexed knowledge bases",
@@ -900,7 +958,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_remove",
 		label: "Knowledge Remove",
 		description: "Remove a knowledge base by name or ID after explicit confirmation",
@@ -926,7 +984,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_export",
 		label: "Knowledge Export",
 		description: "Export a knowledge base to a JSONL file (shareable, git-friendly)",
@@ -951,7 +1009,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_import",
 		label: "Knowledge Import",
 		description: "Import a knowledge base from a JSONL file (re-embeds content)",
@@ -973,7 +1031,7 @@ function registerKnowledgeExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerCompatibleTool(pi, {
 		name: "knowledge_clear",
 		label: "Knowledge Clear",
 		description: "Remove all knowledge bases after explicit confirmation",
