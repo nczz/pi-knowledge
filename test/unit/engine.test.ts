@@ -1927,6 +1927,36 @@ describe("KnowledgeEngine", () => {
 			expect(diagnostic.orphan_files).toEqual([]);
 		});
 
+		it("does not report stale files when an update re-verifies unchanged content after a touch", async () => {
+			const projectDir = mkdtempSync(join(tmpdir(), "pk-touch-update-"));
+			try {
+				writeFileSync(join(projectDir, "note.txt"), "Touch update content about stable file identity.");
+				await engine.add(projectDir, "Touch Update");
+				const [{ id }] = engine.list();
+
+				// Simulate chunks indexed before the file's last touch: rewind chunk
+				// indexed_at so an mtime-only comparison would report the file stale.
+				const db = openDatabase(TEST_DIR);
+				try {
+					db.prepare("UPDATE chunks SET indexed_at = ? WHERE kb_id = ?").run(Date.now() - 60_000, id);
+				} finally {
+					db.close();
+				}
+				const touchedAt = new Date(Date.now() - 1_000);
+				utimesSync(join(projectDir, "note.txt"), touchedAt, touchedAt);
+
+				const result = await engine.update("Touch Update");
+				expect(result.added).toBe(0);
+				expect(result.removed).toBe(0);
+				expect(result.unchanged).toBe(1);
+
+				const [diagnostic] = engine.diagnose();
+				expect(diagnostic.stale_files).toEqual([]);
+			} finally {
+				rmSync(projectDir, { recursive: true, force: true });
+			}
+		});
+
 		it("detects stale indexing state left behind by interrupted runs", async () => {
 			await engine.add("Interrupted indexing content about status diagnostics and recovery.", "Interrupted");
 			const [{ id }] = engine.list();

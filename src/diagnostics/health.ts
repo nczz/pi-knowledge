@@ -19,7 +19,7 @@ export interface DiagnosticResult {
 	status_age_ms: number;
 	last_progress_age_ms: number;
 	stuck_indexing: boolean;
-	stale_files: string[]; // files modified after indexing
+	stale_files: string[]; // files modified after the last successful update
 	orphan_files: string[]; // chunks referencing deleted files
 	stale_file_count?: number;
 	orphan_file_count?: number;
@@ -72,6 +72,18 @@ function throwIfAborted(signal?: AbortSignal): void {
 function diagnosticScanError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	return message.length > 512 ? `${message.slice(0, 512)}…` : message;
+}
+
+// Freshness boundary for stale-file detection. A successful update re-scans the
+// source and verifies content hashes, so the KB publication timestamp proves
+// every indexed file was fresh at publication. Unchanged files keep their
+// original chunk indexed_at (content-hash dedup), so comparing against
+// per-file chunk timestamps reports false stale after touch/chmod/checkout.
+// KBs that never published (legacy/manual rows) fall back to per-file chunk
+// timestamps.
+function staleBaselineMs(kb: KnowledgeBase, latestIndexed: number | undefined): number {
+	if (kb.indexed_at > 0) return kb.indexed_at;
+	return latestIndexed ?? 0;
 }
 
 export function diagnoseKB(db: Database.Database, kb: KnowledgeBase, signal?: AbortSignal): DiagnosticResult {
@@ -157,7 +169,7 @@ export function diagnoseKB(db: Database.Database, kb: KnowledgeBase, signal?: Ab
 		try {
 			const mtime = statSync(absPath).mtimeMs;
 			const latestIndexed = latestIndexedByFile.get(relPath);
-			if (latestIndexed !== undefined && mtime > latestIndexed) {
+			if (latestIndexed !== undefined && mtime > staleBaselineMs(kb, latestIndexed)) {
 				result.stale_files.push(relPath);
 				result.stale_file_count = (result.stale_file_count ?? 0) + 1;
 			}
@@ -272,7 +284,7 @@ export async function diagnoseKBAsync(
 		try {
 			const mtime = (await statFile(absPath)).mtimeMs;
 			const latestIndexed = latestIndexedByFile.get(relPath);
-			if (latestIndexed !== undefined && mtime > latestIndexed) {
+			if (latestIndexed !== undefined && mtime > staleBaselineMs(kb, latestIndexed)) {
 				result.stale_file_count = (result.stale_file_count ?? 0) + 1;
 				if (remainingDiagnosticPaths > 0) {
 					result.stale_files.push(relPath);
