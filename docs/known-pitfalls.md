@@ -454,3 +454,13 @@ npm 12 預設阻擋 dependency lifecycle scripts。這個專案的 SQLite、ONNX
 - Dependency upgrade先讀新的 package script，再用 `npm install-scripts approve <name>`更新 exact pin；最後執行 `npm install-scripts ls`，不能把 pending/unused warning當成成功。
 - Global install沒有 project `package.json`可寫，必須在 install command使用 `--allow-scripts=<reviewed names>`；完整名單放在 `docs/mcp-clients.md`。
 - `npm install-scripts approve --all` 只適合已逐一審查目前完整 dependency tree的情境；release文件不能把它當一般使用者捷徑。
+
+## stale detection 不能用單檔 chunk indexed_at 當 freshness boundary
+
+`knowledge_update` 依 `content_hash` 重用 chunk：內容不變的檔案計為 `unchanged`，其 chunk 保留舊 `indexed_at`。若 diagnostics 用檔案 mtime 對單檔 max `chunk.indexed_at` 比較，`touch`/`chmod`/`git checkout`（mtime 變、內容不變）之後檔案會永遠被報 stale，任何成功 update 都無法清除。
+
+- 正確 boundary 是 KB 發布時間戳（`knowledge_bases.indexed_at`）：成功的 update 會重掃整個 source 並驗證 content hash，發布時所有 indexed 檔案都已在該時刻驗證過。
+- 僅從未發布的 KB（legacy/manual rows，`indexed_at = 0`）才退回單檔 chunk timestamp。
+- 不要用「刷新 unchanged chunk 的 indexed_at」來修：`chunks_au` trigger 在任何 chunks row UPDATE 時重建 FTS index，對大 KB 是不可接受的 write amplification。
+- Watcher 也治不了這個標記：watcher 觸發的 update 只推進 KB timestamp，不會推進 unchanged chunk 的 `indexed_at`，而比較對象正是後者，所以 false stale 永久残留。
+- Regression test：`test/unit/engine.test.ts`「does not report stale files when an update re-verifies unchanged content after a touch」。
