@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.7] - 2026-12-26
+
+### Fixed
+- Replaced chunk and KB publication timestamps as freshness proxies with atomically published per-file verified source identity, so successful unchanged-content updates clear metadata-only stale reports while extraction failures and changes between source reads and publication remain stale (#33).
+- Preserved conservative chunk-timestamp diagnostics for legacy knowledge bases until their next successful source update creates verified file state.
+
 ## [0.16.6] - 2026-12-18
 
 ### Fixed
