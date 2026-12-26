@@ -85,8 +85,49 @@ export interface KnowledgeSymbol {
 
 export type KnowledgeSymbolInsert = Omit<KnowledgeSymbol, "id" | "kb_id" | "indexed_at" | "normalized_name">;
 
-const SCHEMA_VERSION = 8;
+export interface VerifiedSourceFile {
+	kb_id: string;
+	file_path: string;
+	size: number;
+	mtime_ms: number;
+	ctime_ms: number;
+	device: number;
+	inode: number;
+	verified_at: number;
+}
+
+export type VerifiedSourceFileInput = Omit<VerifiedSourceFile, "kb_id" | "file_path" | "verified_at">;
+
+const SCHEMA_VERSION = 9;
 const ITERATION_BATCH_SIZE = 500;
+
+const VERIFIED_SOURCE_FILE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS verified_source_files (
+  kb_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime_ms REAL NOT NULL,
+  ctime_ms REAL NOT NULL,
+  device INTEGER NOT NULL,
+  inode INTEGER NOT NULL,
+  verified_at INTEGER NOT NULL,
+  PRIMARY KEY (kb_id, file_path),
+  FOREIGN KEY (kb_id) REFERENCES knowledge_bases(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS update_staged_verified_source_files (
+  kb_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime_ms REAL NOT NULL,
+  ctime_ms REAL NOT NULL,
+  device INTEGER NOT NULL,
+  inode INTEGER NOT NULL,
+  verified_at INTEGER NOT NULL,
+  PRIMARY KEY (kb_id, file_path),
+  FOREIGN KEY (kb_id) REFERENCES knowledge_bases(id) ON DELETE CASCADE
+);
+`;
 
 const UPDATE_STAGING_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS update_staged_chunks (
@@ -173,6 +214,8 @@ CREATE TABLE IF NOT EXISTS chunks (
   indexed_at INTEGER NOT NULL,
   FOREIGN KEY (kb_id) REFERENCES knowledge_bases(id) ON DELETE CASCADE
 );
+
+${VERIFIED_SOURCE_FILE_SCHEMA_SQL}
 
 CREATE TABLE IF NOT EXISTS indexing_jobs (
   kb_id TEXT PRIMARY KEY,
@@ -521,6 +564,10 @@ CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(kb_id, file_path);
 			}
 			continue;
 		}
+		if (v === 9) {
+			db.exec(VERIFIED_SOURCE_FILE_SCHEMA_SQL);
+			continue;
+		}
 		if (migrations[v]) db.exec(migrations[v]);
 	}
 }
@@ -585,6 +632,8 @@ export function listKBs(db: Database.Database, limit?: number): KnowledgeBase[] 
 
 export function deleteKB(db: Database.Database, id: string): void {
 	db.prepare("DELETE FROM indexing_jobs WHERE kb_id = ?").run(id);
+	db.prepare("DELETE FROM update_staged_verified_source_files WHERE kb_id = ?").run(id);
+	db.prepare("DELETE FROM verified_source_files WHERE kb_id = ?").run(id);
 	db.prepare("DELETE FROM symbols WHERE kb_id = ?").run(id);
 	db.prepare("DELETE FROM chunks WHERE kb_id = ?").run(id);
 	db.prepare("DELETE FROM knowledge_bases WHERE id = ?").run(id);
@@ -827,9 +876,95 @@ export function stageRemovedChunkIds(db: Database.Database, kbId: string, chunkI
 	}
 }
 
+export function insertVerifiedSourceFile(
+	db: Database.Database,
+	kbId: string,
+	filePath: string,
+	verification: VerifiedSourceFileInput,
+): void {
+	const now = Date.now();
+	db.prepare(
+		`INSERT INTO verified_source_files (
+			kb_id, file_path, size, mtime_ms, ctime_ms, device, inode, verified_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(kb_id, file_path) DO UPDATE SET
+			size = excluded.size,
+			mtime_ms = excluded.mtime_ms,
+			ctime_ms = excluded.ctime_ms,
+			device = excluded.device,
+			inode = excluded.inode,
+			verified_at = excluded.verified_at`,
+	).run(
+		kbId,
+		filePath,
+		verification.size,
+		verification.mtime_ms,
+		verification.ctime_ms,
+		verification.device,
+		verification.inode,
+		now,
+	);
+}
+
+export function stageVerifiedSourceFile(
+	db: Database.Database,
+	kbId: string,
+	filePath: string,
+	verification: VerifiedSourceFileInput,
+): void {
+	const now = Date.now();
+	db.prepare(
+		`INSERT INTO update_staged_verified_source_files (
+			kb_id, file_path, size, mtime_ms, ctime_ms, device, inode, verified_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(kb_id, file_path) DO UPDATE SET
+			size = excluded.size,
+			mtime_ms = excluded.mtime_ms,
+			ctime_ms = excluded.ctime_ms,
+			device = excluded.device,
+			inode = excluded.inode,
+			verified_at = excluded.verified_at`,
+	).run(
+		kbId,
+		filePath,
+		verification.size,
+		verification.mtime_ms,
+		verification.ctime_ms,
+		verification.device,
+		verification.inode,
+		now,
+	);
+}
+
+export function stageExistingVerifiedSourceFile(db: Database.Database, kbId: string, filePath: string): void {
+	db.prepare(
+		`INSERT INTO update_staged_verified_source_files (
+			kb_id, file_path, size, mtime_ms, ctime_ms, device, inode, verified_at
+		)
+		SELECT kb_id, file_path, size, mtime_ms, ctime_ms, device, inode, verified_at
+		FROM verified_source_files
+		WHERE kb_id = ? AND file_path = ?
+		ON CONFLICT(kb_id, file_path) DO UPDATE SET
+			size = excluded.size,
+			mtime_ms = excluded.mtime_ms,
+			ctime_ms = excluded.ctime_ms,
+			device = excluded.device,
+			inode = excluded.inode,
+			verified_at = excluded.verified_at`,
+	).run(kbId, filePath);
+}
+
+export function iterateVerifiedSourceFilesByKB(
+	db: Database.Database,
+	kbId: string,
+): IterableIterator<VerifiedSourceFile> {
+	return iterateVerifiedSourceFileRowsByKB(db, kbId);
+}
+
 export function clearStagedUpdate(db: Database.Database, kbId: string): void {
 	const clear = db.transaction(() => {
 		db.prepare("DELETE FROM update_removed_chunks WHERE kb_id = ?").run(kbId);
+		db.prepare("DELETE FROM update_staged_verified_source_files WHERE kb_id = ?").run(kbId);
 		db.prepare("DELETE FROM update_staged_symbols WHERE kb_id = ?").run(kbId);
 		db.prepare("DELETE FROM update_staged_chunks WHERE kb_id = ?").run(kbId);
 	});
@@ -839,6 +974,7 @@ export function clearStagedUpdate(db: Database.Database, kbId: string): void {
 export function clearAllStagedUpdates(db: Database.Database): void {
 	const clear = db.transaction(() => {
 		db.prepare("DELETE FROM update_removed_chunks").run();
+		db.prepare("DELETE FROM update_staged_verified_source_files").run();
 		db.prepare("DELETE FROM update_staged_symbols").run();
 		db.prepare("DELETE FROM update_staged_chunks").run();
 	});
@@ -915,6 +1051,25 @@ export function iterateChunkHashesByKB(
 	kbId: string,
 ): IterableIterator<{ id: string; content_hash: string }> {
 	return iterateChunkHashRowsByKB(db, kbId);
+}
+
+function* iterateVerifiedSourceFileRowsByKB(db: Database.Database, kbId: string): IterableIterator<VerifiedSourceFile> {
+	let lastRowid = 0;
+	const statement = db.prepare(
+		`SELECT rowid as rowid, * FROM verified_source_files
+		 WHERE kb_id = ? AND rowid > ?
+		 ORDER BY rowid
+		 LIMIT ?`,
+	);
+	while (true) {
+		const rows = statement.all(kbId, lastRowid, ITERATION_BATCH_SIZE) as Array<VerifiedSourceFile & { rowid: number }>;
+		if (rows.length === 0) return;
+		for (const row of rows) {
+			lastRowid = row.rowid;
+			const { rowid: _rowid, ...verifiedSourceFile } = row;
+			yield verifiedSourceFile;
+		}
+	}
 }
 
 function* iterateChunkRowsByKB(db: Database.Database, kbId: string): IterableIterator<Chunk> {
@@ -1124,6 +1279,16 @@ export function publishStagedUpdate(db: Database.Database, kbId: string, publica
 			WHERE kb_id = ?
 			ORDER BY rowid`,
 		).run(kbId);
+		db.prepare("DELETE FROM verified_source_files WHERE kb_id = ?").run(kbId);
+		db.prepare(
+			`INSERT INTO verified_source_files (
+				kb_id, file_path, size, mtime_ms, ctime_ms, device, inode, verified_at
+			)
+			SELECT kb_id, file_path, size, mtime_ms, ctime_ms, device, inode, verified_at
+			FROM update_staged_verified_source_files
+			WHERE kb_id = ?
+			ORDER BY rowid`,
+		).run(kbId);
 		const counts = db
 			.prepare(
 				`SELECT COUNT(*) AS chunk_count, COUNT(DISTINCT file_path) AS file_count
@@ -1178,6 +1343,7 @@ export function publishStagedUpdate(db: Database.Database, kbId: string, publica
 			 WHERE kb_id = ?`,
 		).run(publication.jobMessage, now, now, kbId);
 		db.prepare("DELETE FROM update_removed_chunks WHERE kb_id = ?").run(kbId);
+		db.prepare("DELETE FROM update_staged_verified_source_files WHERE kb_id = ?").run(kbId);
 		db.prepare("DELETE FROM update_staged_symbols WHERE kb_id = ?").run(kbId);
 		db.prepare("DELETE FROM update_staged_chunks WHERE kb_id = ?").run(kbId);
 	});

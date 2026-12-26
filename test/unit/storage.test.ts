@@ -275,7 +275,40 @@ describe("knowledge base embedding metadata", () => {
 			expect(columns.map((column) => column.name)).toEqual(
 				expect.arrayContaining(["error_provider", "provider_operation", "error_kind", "error_status", "error_code"]),
 			);
-			expect(migrated.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 8 });
+			expect(migrated.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 9 });
+		} finally {
+			migrated.close();
+		}
+	});
+
+	it("migrates schema-v8 databases to verified source-file state", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pk-storage-source-verification-migration-"));
+		tempDirs.push(dir);
+		const original = openDatabase(dir);
+		try {
+			original.exec("DROP TABLE update_staged_verified_source_files");
+			original.exec("DROP TABLE verified_source_files");
+			original.prepare("UPDATE schema_version SET version = 8").run();
+		} finally {
+			original.close();
+		}
+
+		const migrated = openDatabase(dir);
+		try {
+			const tables = migrated
+				.prepare(
+					`SELECT name
+					 FROM sqlite_master
+					 WHERE type = 'table'
+					   AND name IN ('verified_source_files', 'update_staged_verified_source_files')
+					 ORDER BY name`,
+				)
+				.all() as Array<{ name: string }>;
+			expect(tables.map((table) => table.name)).toEqual([
+				"update_staged_verified_source_files",
+				"verified_source_files",
+			]);
+			expect(migrated.prepare("SELECT version FROM schema_version").get()).toEqual({ version: 9 });
 		} finally {
 			migrated.close();
 		}

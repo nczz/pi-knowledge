@@ -123,6 +123,7 @@ import {
 	insertStagedChunks,
 	insertStagedSymbols,
 	insertSymbols,
+	insertVerifiedSourceFile,
 	iterateChunkIdsByKB,
 	iterateChunksByKB,
 	iterateStagedChunksByKB,
@@ -133,7 +134,9 @@ import {
 	openDatabase,
 	publishStagedUpdate,
 	searchSymbols,
+	stageExistingVerifiedSourceFile,
 	stageRemovedChunkIds,
+	stageVerifiedSourceFile,
 	startIndexingJob,
 	updateIndexingJob,
 	updateKBCounts,
@@ -1065,6 +1068,18 @@ function validateKnowledgeBaseMetadata(name: unknown, description: unknown): Imp
 interface ExtractedSourceFile {
 	content: string;
 	fileType: string;
+	verification: {
+		size: number;
+		mtime_ms: number;
+		ctime_ms: number;
+		device: number;
+		inode: number;
+	};
+}
+
+interface BoundedRegularFile {
+	content: Buffer;
+	verification: ExtractedSourceFile["verification"];
 }
 
 async function readBoundedRegularFile(
@@ -1073,7 +1088,7 @@ async function readBoundedRegularFile(
 	signal?: AbortSignal,
 	expected?: ScannableFile,
 	access?: FilesystemAccessPolicy,
-): Promise<Buffer> {
+): Promise<BoundedRegularFile> {
 	if (expected?.rootPath) {
 		const canonical = await realpathFile(filePath);
 		const rel = relative(expected.rootPath, canonical);
@@ -1134,7 +1149,26 @@ async function readBoundedRegularFile(
 			}
 			chunks.push(buffer.subarray(0, result.bytesRead));
 		}
-		return Buffer.concat(chunks, bytes);
+		const verified = await handle.stat();
+		if (
+			verified.dev !== opened.dev ||
+			verified.ino !== opened.ino ||
+			verified.size !== opened.size ||
+			verified.mtimeMs !== opened.mtimeMs ||
+			verified.ctimeMs !== opened.ctimeMs
+		) {
+			throw new Error(`Source file changed while reading: ${filePath}`);
+		}
+		return {
+			content: Buffer.concat(chunks, bytes),
+			verification: {
+				size: verified.size,
+				mtime_ms: verified.mtimeMs,
+				ctime_ms: verified.ctimeMs,
+				device: verified.dev,
+				inode: verified.ino,
+			},
+		};
 	} finally {
 		await handle.close();
 	}
@@ -1150,22 +1184,26 @@ async function extractSourceFileContent(
 	const lowerPath = filePath.toLowerCase();
 	const isDocument = lowerPath.endsWith(".pdf") || lowerPath.endsWith(".docx") || lowerPath.endsWith(".doc");
 	const maxBytes = isDocument ? MAX_DIRECT_DOCUMENT_BYTES : MAX_DIRECT_TEXT_BYTES;
-	const content = await readBoundedRegularFile(filePath, maxBytes, signal, expected, access);
+	const sourceFile = await readBoundedRegularFile(filePath, maxBytes, signal, expected, access);
 	if (!isDocument) {
-		if (content.subarray(0, 8_000).includes(0x00)) {
+		if (sourceFile.content.subarray(0, 8_000).includes(0x00)) {
 			throw new Error(`File is not readable text and has no supported extractor: ${filePath}`);
 		}
-		return { content: content.toString("utf8"), fileType: "text" };
+		return {
+			content: sourceFile.content.toString("utf8"),
+			fileType: "text",
+			verification: sourceFile.verification,
+		};
 	}
 
 	const tempDirectory = ensureOwnerOnlyDirectory(await mkdtemp(join(tmpdir(), "pi-knowledge-document-")));
 	const tempPath = join(tempDirectory, "source");
 	try {
-		await writeFile(tempPath, content, { flag: "wx", mode: 0o600 });
+		await writeFile(tempPath, sourceFile.content, { flag: "wx", mode: 0o600 });
 		const fileType = lowerPath.endsWith(".pdf") ? "pdf" : "docx";
 		const extracted = await extractDocumentInModelWorker(tempPath, fileType, signal);
 		throwIfAborted(signal);
-		return extracted;
+		return { ...extracted, verification: sourceFile.verification };
 	} finally {
 		await rmAsync(tempDirectory, { recursive: true, force: true });
 	}
@@ -1711,6 +1749,7 @@ export class KnowledgeEngine {
 				await addChunks(chunks);
 			} else if (isFile) {
 				const extracted = await extractSourceFileContent(resolvedSource, signal, undefined, access);
+				insertVerifiedSourceFile(db, kb.id, resolvedSource, extracted.verification);
 				fileCount = 1;
 				const chunks = await analyzeAndAddSymbols(extracted.content, resolvedSource, extracted.fileType);
 				await addChunks(chunks);
@@ -1743,6 +1782,7 @@ export class KnowledgeEngine {
 						latestSkippedTotal = skipped.total;
 						continue;
 					}
+					insertVerifiedSourceFile(db, kb.id, file.relPath, extracted.verification);
 					const chunks = await analyzeAndAddSymbols(extracted.content, file.relPath, extracted.fileType);
 					processedFiles++;
 					latestSkippedTotal = skipped.total;
@@ -2036,6 +2076,7 @@ export class KnowledgeEngine {
 					if (signal?.aborted) throw new Error("Cancelled");
 					const extracted = await extractScannableFileContentOrSkip(file, skipped, signal);
 					if (!extracted) {
+						stageExistingVerifiedSourceFile(this.db, kb.id, file.relPath);
 						for (const chunk of getChunksByFile(this.db, kb.id, file.relPath, 0, Number.MAX_SAFE_INTEGER)) {
 							const entries = existingHashes.get(chunk.content_hash);
 							const retainedIndex = entries?.findIndex((entry) => entry.id === chunk.id) ?? -1;
@@ -2051,6 +2092,7 @@ export class KnowledgeEngine {
 						insertStagedSymbols(this.db, kb.id, getSymbolsByFile(this.db, kb.id, file.relPath));
 						continue;
 					}
+					stageVerifiedSourceFile(this.db, kb.id, file.relPath, extracted.verification);
 					const analysis = await analyzeIndexableContent(extracted.content, file.relPath, extracted.fileType);
 					scannedFiles++;
 					insertStagedSymbols(this.db, kb.id, analysis.symbols);
@@ -2086,6 +2128,7 @@ export class KnowledgeEngine {
 				onProgress?.(message);
 			} else {
 				const extracted = await extractSourceFileContent(kb.source_path, signal, undefined, access);
+				stageVerifiedSourceFile(this.db, kb.id, kb.source_path, extracted.verification);
 				scannedFiles = 1;
 				const analysis = await analyzeIndexableContent(extracted.content, kb.source_path, extracted.fileType);
 				insertStagedSymbols(this.db, kb.id, analysis.symbols);

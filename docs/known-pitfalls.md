@@ -426,6 +426,17 @@ Profile daemon 的目的不只是常駐效能，而是唯一 writer 與 lifecycl
 - Snapshot寫入失敗不能把已成功的 add/update/remove/clear/import回滾成失敗；錯誤另由 status/manifest回報，包含 watcher背景更新。
 - 只有 profile daemon service可寫入，保持 startup reconcile與 mutation completion的單一順序。
 
+## KB publication timestamp 不是 per-file freshness boundary
+
+`knowledge_bases.indexed_at`只證明某個generation完整發布，不證明每個檔案在發布時仍等於被讀取的內容。若 diagnostics用publication time比較mtime，會漏掉「檔案讀完後、vector重建或publication前又被修改」的競態；directory update遇到extraction failure時也會保留舊chunks並成功發布，不能因此把該檔案標成fresh。
+
+- 每次穩定讀取後保存size、mtime、ctime、device與inode；讀取前後identity或metadata變化時拒絕該次read。
+- Update把成功讀取的per-file verification state放入staging，與chunks、symbols和vector generation在同一transaction發布。
+- Extraction failure保留舊verification state，因此來源已變但舊chunks被保留時仍會顯示stale。
+- 內容相同的`touch`或checkout在下一次成功讀取後更新verification state，不需改寫unchanged chunks或觸發FTS update。
+- Legacy KB沒有verification row時，diagnostics退回單檔chunk timestamp；成功update後自然建立新state。
+- Regression coverage必須同時包含sync/async diagnostics、metadata-only變更、extraction failure、scan/publication競態與schema migration。
+
 ## Streamable HTTP 不能因為綁 localhost 就省略授權
 
 Loopback listener 仍可能被同機惡意程序或 DNS rebinding 觸及。`pi-knowledge-mcp --transport http` 必須同時保持以下邊界：

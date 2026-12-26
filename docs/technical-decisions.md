@@ -591,3 +591,24 @@ CommonJS dependencies。
 **驗證邊界**:
 - Registry matrix不驗證模型provider、TUI rendering、OS-specific native dependency或真實daemon search；最新版仍需獨立執行local Pi dogfood。
 - 發布新Pi上限前必須先把新版本加入固定boundary matrix、跑完整published matrix，再更新本ADR、README、configuration與AGENTS合約。
+
+---
+
+## ADR-029: Per-file verified source state defines freshness
+
+**狀態**: 已決定
+
+**背景**: `chunks.indexed_at`表示chunk建立／embedding時間。內容hash未變時，incremental update會重用chunk，因此metadata-only source變更後不能靠chunk timestamp清除stale。另一方面，`knowledge_bases.indexed_at`是generation publication時間；directory extraction failure可保留舊chunks後成功發布，檔案也可能在被讀取後、publication前再次變更，所以publication time不能證明per-file freshness。
+
+**決策**:
+- File與directory source在stable read完成後持久化per-file verification state：relative/absolute source key、size、mtime、ctime、device、inode與verified time。
+- Reader在同一open handle讀取前後比較identity與metadata；變更中的檔案不產生新的verification state。
+- Add直接保存成功讀取的state；update先stage完整current generation的state，再與chunks、symbols、vector pointer和KB metadata原子發布。
+- Directory extraction failure保留該檔案上一版state與chunks；刪除的檔案不進新generation。失敗／取消的update不改變published state。
+- Diagnostics優先比較current stat與published per-file state；legacy KB沒有state時退回max per-file `chunks.indexed_at`，直到成功update建立state。
+- `knowledge_bases.indexed_at`與`coverage.json.updated_at`仍只代表完整成功publication，不作per-file freshness watermark。
+
+**理由**:
+- Metadata-only touch／checkout在成功重讀後可清除false stale，不需改寫unchanged chunks或觸發`chunks_au` FTS rebuild。
+- Extraction failure與scan/publication race維持保守stale，避免status/doctor把舊索引誤報成fresh。
+- 獨立小型source-state rows把write cost限制在file數量，不隨chunk數量或embedding維度放大。

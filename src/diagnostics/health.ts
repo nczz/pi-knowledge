@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, type Stats, statSync } from "node:fs";
 import { stat as statFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
@@ -10,7 +10,14 @@ import {
 	type ScanOptions,
 	type ScanResult,
 } from "../indexer/chunker.ts";
-import { getIndexingJob, type IndexingJob, iterateChunksByKB, type KnowledgeBase } from "../storage/sqlite.ts";
+import {
+	getIndexingJob,
+	type IndexingJob,
+	iterateChunksByKB,
+	iterateVerifiedSourceFilesByKB,
+	type KnowledgeBase,
+	type VerifiedSourceFile,
+} from "../storage/sqlite.ts";
 
 export interface DiagnosticResult {
 	kb_id: string;
@@ -19,7 +26,7 @@ export interface DiagnosticResult {
 	status_age_ms: number;
 	last_progress_age_ms: number;
 	stuck_indexing: boolean;
-	stale_files: string[]; // files modified after indexing
+	stale_files: string[]; // files changed since their last verified source read
 	orphan_files: string[]; // chunks referencing deleted files
 	stale_file_count?: number;
 	orphan_file_count?: number;
@@ -72,6 +79,25 @@ function throwIfAborted(signal?: AbortSignal): void {
 function diagnosticScanError(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	return message.length > 512 ? `${message.slice(0, 512)}…` : message;
+}
+
+function verifiedSourceFileMatches(verified: VerifiedSourceFile, current: Stats): boolean {
+	return (
+		verified.size === current.size &&
+		verified.mtime_ms === current.mtimeMs &&
+		verified.ctime_ms === current.ctimeMs &&
+		verified.device === current.dev &&
+		verified.inode === current.ino
+	);
+}
+
+function sourceFileIsStale(
+	current: Stats,
+	verified: VerifiedSourceFile | undefined,
+	latestChunkIndexedAt: number | undefined,
+): boolean {
+	if (verified) return !verifiedSourceFileMatches(verified, current);
+	return latestChunkIndexedAt !== undefined && current.mtimeMs > latestChunkIndexedAt;
 }
 
 export function diagnoseKB(db: Database.Database, kb: KnowledgeBase, signal?: AbortSignal): DiagnosticResult {
@@ -134,6 +160,11 @@ export function diagnoseKB(db: Database.Database, kb: KnowledgeBase, signal?: Ab
 
 	const indexedFilePaths = new Set<string>();
 	const latestIndexedByFile = new Map<string, number>();
+	const verifiedSourceFilesByPath = new Map<string, VerifiedSourceFile>();
+	for (const verifiedSourceFile of iterateVerifiedSourceFilesByKB(db, kb.id)) {
+		throwIfAborted(signal);
+		verifiedSourceFilesByPath.set(verifiedSourceFile.file_path, verifiedSourceFile);
+	}
 	for (const chunk of iterateChunksByKB(db, kb.id)) {
 		throwIfAborted(signal);
 		indexedFilePaths.add(chunk.file_path);
@@ -155,9 +186,9 @@ export function diagnoseKB(db: Database.Database, kb: KnowledgeBase, signal?: Ab
 		throwIfAborted(signal);
 		const absPath = isDirectory ? join(kb.source_path, relPath) : relPath;
 		try {
-			const mtime = statSync(absPath).mtimeMs;
+			const current = statSync(absPath);
 			const latestIndexed = latestIndexedByFile.get(relPath);
-			if (latestIndexed !== undefined && mtime > latestIndexed) {
+			if (sourceFileIsStale(current, verifiedSourceFilesByPath.get(relPath), latestIndexed)) {
 				result.stale_files.push(relPath);
 				result.stale_file_count = (result.stale_file_count ?? 0) + 1;
 			}
@@ -233,16 +264,16 @@ export async function diagnoseKBAsync(
 	result.total_source_files = currentFiles.size;
 	result.coverage_percent = currentFiles.size > 0 ? Math.round((result.indexed_files / currentFiles.size) * 100) : 100;
 	const latestIndexedByFile = new Map<string, number>();
+	const verifiedSourceFilesByPath = new Map<string, VerifiedSourceFile>();
 	let indexedPathBytes = 0;
+	let indexedPathCount = 0;
 	let processed = 0;
 	for (const chunk of iterateChunksByKB(db, kb.id)) {
 		throwIfAborted(signal);
 		if (!latestIndexedByFile.has(chunk.file_path)) {
 			indexedPathBytes += Buffer.byteLength(chunk.file_path);
-			if (
-				latestIndexedByFile.size >= MAX_DIAGNOSTIC_WORKING_PATHS ||
-				indexedPathBytes > MAX_DIAGNOSTIC_WORKING_PATH_BYTES
-			) {
+			indexedPathCount++;
+			if (indexedPathCount > MAX_DIAGNOSTIC_WORKING_PATHS || indexedPathBytes > MAX_DIAGNOSTIC_WORKING_PATH_BYTES) {
 				result.scan_error = "Diagnostic indexed path working-set limit exceeded";
 				result.orphan_files_truncated = true;
 				result.stale_files_truncated = true;
@@ -251,6 +282,22 @@ export async function diagnoseKBAsync(
 		}
 		const currentLatest = latestIndexedByFile.get(chunk.file_path) ?? 0;
 		if (chunk.indexed_at > currentLatest) latestIndexedByFile.set(chunk.file_path, chunk.indexed_at);
+		processed++;
+		if (processed % DIAGNOSTIC_YIELD_ITEMS === 0) await yieldToEventLoop();
+	}
+	for (const verifiedSourceFile of iterateVerifiedSourceFilesByKB(db, kb.id)) {
+		throwIfAborted(signal);
+		if (!latestIndexedByFile.has(verifiedSourceFile.file_path)) {
+			indexedPathBytes += Buffer.byteLength(verifiedSourceFile.file_path);
+			indexedPathCount++;
+			if (indexedPathCount > MAX_DIAGNOSTIC_WORKING_PATHS || indexedPathBytes > MAX_DIAGNOSTIC_WORKING_PATH_BYTES) {
+				result.scan_error = "Diagnostic indexed path working-set limit exceeded";
+				result.orphan_files_truncated = true;
+				result.stale_files_truncated = true;
+				return result;
+			}
+		}
+		verifiedSourceFilesByPath.set(verifiedSourceFile.file_path, verifiedSourceFile);
 		processed++;
 		if (processed % DIAGNOSTIC_YIELD_ITEMS === 0) await yieldToEventLoop();
 	}
@@ -270,9 +317,9 @@ export async function diagnoseKBAsync(
 		throwIfAborted(signal);
 		const absPath = isDirectory ? join(kb.source_path, relPath) : relPath;
 		try {
-			const mtime = (await statFile(absPath)).mtimeMs;
+			const current = await statFile(absPath);
 			const latestIndexed = latestIndexedByFile.get(relPath);
-			if (latestIndexed !== undefined && mtime > latestIndexed) {
+			if (sourceFileIsStale(current, verifiedSourceFilesByPath.get(relPath), latestIndexed)) {
 				result.stale_file_count = (result.stale_file_count ?? 0) + 1;
 				if (remainingDiagnosticPaths > 0) {
 					result.stale_files.push(relPath);

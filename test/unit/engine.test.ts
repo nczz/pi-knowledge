@@ -1044,6 +1044,8 @@ describe("KnowledgeEngine", () => {
 				expect(chunks.some((chunk) => chunk.content.includes("InitialValidUpdateToken"))).toBe(false);
 				expect(chunks.some((chunk) => chunk.content.includes("InitialPreservedDocToken"))).toBe(true);
 				expect(chunks.some((chunk) => chunk.content.includes("ChangedValidUpdateToken"))).toBe(true);
+				expect(engine.diagnose()[0]?.stale_files).toContain("handbook.docx");
+				expect((await engine.diagnoseAsync())[0]?.stale_files).toContain("handbook.docx");
 			} finally {
 				rmSync(projectDir, { recursive: true, force: true });
 			}
@@ -1925,6 +1927,77 @@ describe("KnowledgeEngine", () => {
 			const [diagnostic] = engine.diagnose();
 			expect(diagnostic.stale_files).toContain(filePath);
 			expect(diagnostic.orphan_files).toEqual([]);
+		});
+
+		it("clears stale diagnostics after unchanged content is reverified", async () => {
+			const projectDir = mkdtempSync(join(tmpdir(), "pk-touch-update-"));
+			try {
+				const filePath = join(projectDir, "note.txt");
+				writeFileSync(filePath, "Stable content identity must survive metadata-only source changes.");
+				const { kb } = await engine.add(projectDir, "Touch Update");
+				const beforeDb = openDatabase(TEST_DIR);
+				const [beforeChunk] = getChunksByKB(beforeDb, kb.id);
+				beforeDb.close();
+				if (!beforeChunk) throw new Error("Missing indexed chunk");
+
+				const touchedAt = new Date(Date.now() + 5_000);
+				utimesSync(filePath, touchedAt, touchedAt);
+				expect(engine.diagnose()[0]?.stale_files).toEqual(["note.txt"]);
+
+				const result = await engine.update("Touch Update");
+				const afterDb = openDatabase(TEST_DIR);
+				const [afterChunk] = getChunksByKB(afterDb, kb.id);
+				afterDb.close();
+
+				expect(result).toMatchObject({ added: 0, removed: 0, unchanged: 1 });
+				expect(afterChunk?.indexed_at).toBe(beforeChunk.indexed_at);
+				expect(engine.diagnose()[0]?.stale_files).toEqual([]);
+				expect((await engine.diagnoseAsync())[0]?.stale_files).toEqual([]);
+			} finally {
+				rmSync(projectDir, { recursive: true, force: true });
+			}
+		});
+
+		it("keeps files stale when they change after their verified read but before publication", async () => {
+			const projectDir = mkdtempSync(join(tmpdir(), "pk-publish-race-"));
+			try {
+				const filePath = join(projectDir, "note.txt");
+				writeFileSync(filePath, "Published content must match the verified source-file identity.");
+				await engine.add(projectDir, "Publication Race");
+				let changedBeforePublication = false;
+
+				const result = await engine.update("Publication Race", (message) => {
+					if (!changedBeforePublication && message.startsWith("Publishing update:")) {
+						changedBeforePublication = true;
+						writeFileSync(filePath, "Changed after scanning and before publication.");
+					}
+				});
+
+				expect(result).toMatchObject({ added: 0, removed: 0, unchanged: 1 });
+				expect(changedBeforePublication).toBe(true);
+				expect(engine.diagnose()[0]?.stale_files).toEqual(["note.txt"]);
+				expect((await engine.diagnoseAsync())[0]?.stale_files).toEqual(["note.txt"]);
+			} finally {
+				rmSync(projectDir, { recursive: true, force: true });
+			}
+		});
+
+		it("uses chunk timestamps as a conservative fallback for legacy knowledge bases", async () => {
+			const filePath = join(TEST_DIR, "legacy-source-state.txt");
+			writeFileSync(filePath, "Legacy source freshness remains conservative until the next successful update.");
+			const { kb } = await engine.add(filePath, "Legacy Source State");
+			const db = openDatabase(TEST_DIR);
+			try {
+				db.prepare("DELETE FROM verified_source_files WHERE kb_id = ?").run(kb.id);
+				db.prepare("UPDATE chunks SET indexed_at = ? WHERE kb_id = ?").run(Date.now() - 60_000, kb.id);
+			} finally {
+				db.close();
+			}
+			const touchedAt = new Date(Date.now() + 5_000);
+			utimesSync(filePath, touchedAt, touchedAt);
+
+			expect(engine.diagnose()[0]?.stale_files).toEqual([filePath]);
+			expect((await engine.diagnoseAsync())[0]?.stale_files).toEqual([filePath]);
 		});
 
 		it("detects stale indexing state left behind by interrupted runs", async () => {
